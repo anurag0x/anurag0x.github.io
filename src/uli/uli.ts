@@ -192,8 +192,9 @@ export function startUli(root: HTMLElement): () => void {
   };
 
   /* hands-free: "Hey Uli" (opt-in, remembered) */
-  // Hands-free is on for anyone whose browser already allows the microphone here, unless they
-  // switched it off with the button ("owl-wake-off"). It never asks for the mic by itself.
+  // Hands-free is on by default: the page asks for the microphone when it opens (unless the
+  // browser has already decided), and from then on listens for "Hey Uli" with no clicks.
+  // Switching it off with the button ("owl-wake-off") sticks.
   const switchedOff = () => local.get("owl-wake-off") === "1";
   let wakeOn = !!SR && !switchedOff() && local.get("owl-wake") === "1";
   let wakeRec: Recognizer | null = null, wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -269,19 +270,21 @@ export function startUli(root: HTMLElement): () => void {
   renderWake();
   // hands-free was switched on during an earlier visit: start listening for "Hey Uli" right away
   if (wakeOn) wakeTimer = later(startWake, 1200);
-  // auto-on: as soon as the microphone is allowed (now, or later when the visitor first talks to Uli)
+  // auto-on when the page opens: mic already allowed → just listen; not decided yet → listening
+  // makes the browser ask; blocked → don't ask again (the button still offers it)
   const autoOn = () => {
     if (!SR || wakeOn || switchedOff() || disposed) return;
     wakeOn = true;
     local.set("owl-wake", "1");
     renderWake();
-    console.debug("[Uli] hands-free: on (microphone allowed)");
+    console.debug("[Uli] hands-free: on");
     if (!active) wakeTimer = later(startWake, 1200);
   };
-  navigator.permissions?.query({ name: "microphone" as PermissionName }).then((p) => {
-    if (p.state === "granted") autoOn();
+  if (!navigator.permissions?.query) autoOn();
+  else navigator.permissions.query({ name: "microphone" as PermissionName }).then((p) => {
+    if (p.state !== "denied") autoOn();
     p.addEventListener("change", () => { if (p.state === "granted") autoOn(); }, { signal });
-  }).catch(() => { /* this browser can't report the mic permission: the button still works */ });
+  }).catch(() => autoOn()); // can't tell (some Safari versions): try, and the browser asks
 
   /* wandering */
   const SIZE = () => btn.getBoundingClientRect().width || 84;
