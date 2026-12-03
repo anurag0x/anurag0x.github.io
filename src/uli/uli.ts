@@ -7,6 +7,7 @@ import { on } from "@/lib/bus";
 import { answer, LINES, type Act } from "./knowledge";
 import { getRecognizer, type Recognizer } from "./speech";
 import { Voice, type UliState } from "./voice";
+import { matchWake } from "./wake";
 
 // The AI brain (Gemini via the gyani Cloudflare Worker). On a local preview, ?ai=local uses `wrangler dev`.
 const WORKER = "https://gyani.anuragkushwah134.workers.dev";
@@ -14,8 +15,6 @@ const LOCAL_WORKER = "http://127.0.0.1:8787";
 
 const LABELS: Record<UliState, string> = { listening: "🎙️ Listening… just talk", thinking: "🦉 Thinking…", speaking: "🔊 Uli", idle: "" };
 const LOCAL_FIRST = new Set(["greet", "bye", "thanks", "owl", "joke", "resume"]); // instant built-in replies
-// Speech engines hear "Uli" many ways, so accept the common spellings.
-const WAKE = /\b(?:hey|hi|hello|ok|okay|hay)\s*,?\s*(?:uli|ulli|ooli|oolie|oolee|uly|ulee|ulie|uley|ully|oli|olly|ollie|oly|hooli|huli|holy|julie|juli|uri|ule|u\s?li|u\s?lee|you\s?li|you\s?lee|lee|li|ali|lily|lilly)\b[\s,.!?-]*(.*)$/i;
 const CALLOUTS = ["Psst… I talk! Tap me 🎙️", "I'm Uli — ask me about Anurag 🦉", "Not just decoration. Tap & talk!", "I know his whole resume 👀", "Hiring? Ask me anything ✨", "Tap me — I speak with an Indian accent 😄", "Try hands-free: say “Hey Uli” 👂"];
 
 const local = {
@@ -215,19 +214,28 @@ export function startUli(root: HTMLElement): () => void {
     if (!SR || !wakeOn || active || wakeRec || document.hidden || disposed) return;
     const r = new SR();
     wakeRec = r;
-    r.lang = "en-IN"; r.continuous = true; r.interimResults = false; r.maxAlternatives = 3;
+    r.lang = "en-IN"; r.continuous = true; r.maxAlternatives = 3;
+    // Chrome often never finalises a short "Hey Uli" on its own, so also look at the live
+    // (interim) text: if the name shows up there and no final result follows within a moment,
+    // wake up anyway. A final result (which may carry a question, "Hey Uli, what does he do")
+    // still wins when it comes.
+    r.interimResults = true;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const wake = (rest: string) => {
+      cancel(pending); pending = undefined;
+      void stopWake().then(() => { if (!active) { typeForm.hidden = true; void conversation(rest.split(/\s+/).length >= 2 ? rest : null, true); } });
+    };
     r.onresult = (e) => {
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
-        if (!res.isFinal) continue;
         const heard = Array.from({ length: res.length }, (_, k) => res[k].transcript.trim());
-        console.debug("[Uli] heard:", heard.join(" | "));
+        console.debug(`[Uli] heard${res.isFinal ? "" : " (live)"}:`, heard.join(" | "));
         for (const h of heard) {
-          const m = h.match(WAKE);
-          if (!m) continue;
-          const rest = (m[1] || "").trim();
-          void stopWake().then(() => { if (!active) { typeForm.hidden = true; void conversation(rest.split(/\s+/).length >= 2 ? rest : null, true); } });
-          return;
+          const rest = matchWake(h);
+          if (rest === null) continue;
+          if (res.isFinal) { wake(rest); return; }
+          if (pending === undefined) pending = later(() => { if (wakeOn && !active && !disposed) wake(""); }, 1500);
+          break;
         }
       }
     };
@@ -240,8 +248,10 @@ export function startUli(root: HTMLElement): () => void {
         show("I need microphone permission for hands-free mode. You can allow it in the address bar. 🦉");
       }
     };
-    r.onend = () => { if (wakeRec === r) { wakeRec = null; wakeTimer = later(startWake, 700); } };
-    try { r.start(); } catch { wakeRec = null; }
+    r.onaudiostart = () => console.debug("[Uli] hands-free: mic on");
+    r.onspeechstart = () => console.debug("[Uli] hands-free: speech");
+    r.onend = () => { console.debug("[Uli] hands-free: ended, restarting"); if (wakeRec === r) { wakeRec = null; wakeTimer = later(startWake, 700); } };
+    try { r.start(); console.debug("[Uli] hands-free: listening"); } catch (err) { console.debug("[Uli] hands-free: start failed", err); wakeRec = null; }
   };
   wakeBtn.addEventListener("click", async () => {
     wakeOn = !wakeOn;
@@ -253,6 +263,8 @@ export function startUli(root: HTMLElement): () => void {
   }, { signal });
   document.addEventListener("visibilitychange", () => void (document.hidden ? stopWake() : startWake()), { signal });
   renderWake();
+  // hands-free was switched on during an earlier visit: start listening for "Hey Uli" right away
+  if (wakeOn) wakeTimer = later(startWake, 1200);
 
   /* wandering */
   const SIZE = () => btn.getBoundingClientRect().width || 84;
