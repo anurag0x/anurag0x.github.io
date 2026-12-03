@@ -34,7 +34,8 @@ kokoro = Kokoro.from_session(
 )
 kokoro.create("Hi.", voice=VOICE, speed=SPEED, lang="en-us")  # warm-up, so the first visitor isn't slow
 LOAD_MS = round((time.time() - t0) * 1000)
-lock = threading.Lock()  # one reply at a time: the first piece of a reply isn't slowed by the later ones
+# how many pieces are made at once (each on THREADS threads); Vercel gives the function 2 CPUs
+slots = threading.Semaphore(int(os.environ.get("CONCURRENCY", "2")))
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -67,7 +68,7 @@ def speak(body: Speak, authorization: str = Header(default="")):
     if not text:
         raise HTTPException(status_code=400, detail="empty text")
     t = time.time()
-    with lock:
+    with slots:
         audio, rate = kokoro.create(text, voice=VOICE, speed=SPEED, lang="en-us")
     mp3 = to_mp3(audio, rate)
     return Response(mp3, media_type="audio/mpeg", headers={"X-Synth-Ms": str(round((time.time() - t) * 1000))})
