@@ -198,6 +198,7 @@ export function startUli(root: HTMLElement): () => void {
   const switchedOff = () => local.get("owl-wake-off") === "1";
   let wakeOn = !!SR && !switchedOff() && local.get("owl-wake") === "1";
   let wakeRec: Recognizer | null = null, wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let needsTap = false, tapHinted = false; // iPhone: waiting for a touch before it may listen
   const renderWake = () => {
     root.classList.toggle("wake-on", wakeOn);
     wakeBtn.textContent = wakeOn ? "👂 Hands-free is on: say “Hey Uli”" : "🎙️ Hands-free: say “Hey Uli”";
@@ -213,9 +214,10 @@ export function startUli(root: HTMLElement): () => void {
     try { r.abort(); } catch { res(); }
     setTimeout(res, 500);
   });
-  const startWake = () => {
+  const startWake = (fromTap = false) => {
     cancel(wakeTimer);
     if (!SR || !wakeOn || active || wakeRec || document.hidden || disposed) return;
+    needsTap = false;
     const r = new SR();
     wakeRec = r;
     r.lang = "en-IN"; r.continuous = true; r.maxAlternatives = 3;
@@ -245,6 +247,14 @@ export function startUli(root: HTMLElement): () => void {
     };
     r.onerror = (e) => {
       if (e.error !== "no-speech" && e.error !== "aborted") console.debug("[Uli] hands-free error:", e.error);
+      if ((e.error === "not-allowed" || e.error === "service-not-allowed") && !fromTap) {
+        // iPhone (Safari and every other iOS browser) only lets a page start listening right
+        // after a touch, so a start on page load fails. Keep hands-free on and start at the
+        // next tap anywhere on the page.
+        needsTap = true;
+        if (!tapHinted) { tapHinted = true; show("Tap anywhere and I’ll listen for “Hey Uli” 👂"); }
+        return;
+      }
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         wakeOn = false; // for this visit only: it comes back once the mic is allowed
         local.set("owl-wake", "0");
@@ -254,7 +264,7 @@ export function startUli(root: HTMLElement): () => void {
     };
     r.onaudiostart = () => console.debug("[Uli] hands-free: mic on");
     r.onspeechstart = () => console.debug("[Uli] hands-free: speech");
-    r.onend = () => { console.debug("[Uli] hands-free: ended, restarting"); if (wakeRec === r) { wakeRec = null; wakeTimer = later(startWake, 700); } };
+    r.onend = () => { console.debug("[Uli] hands-free: ended, restarting"); if (wakeRec === r) { wakeRec = null; if (!needsTap) wakeTimer = later(startWake, 700); } };
     try { r.start(); console.debug("[Uli] hands-free: listening"); } catch (err) { console.debug("[Uli] hands-free: start failed", err); wakeRec = null; }
   };
   wakeBtn.addEventListener("click", async () => {
@@ -264,8 +274,15 @@ export function startUli(root: HTMLElement): () => void {
     renderWake();
     if (!wakeOn) { await stopWake(); return; }
     if (!active) { show(LINES.handsOn); await voice.speak(LINES.handsOn); setState("idle"); }
-    startWake();
+    startWake(true);
   }, { signal });
+  // A touch anywhere (outside the owl, which starts its own conversation) lets iPhone start
+  // listening. It has to happen inside the touch handler itself, not after a delay.
+  ["touchend", "click", "keydown"].forEach((t) => document.addEventListener(t, (ev) => {
+    if (!needsTap || active || wakeRec || (ev.target instanceof Node && root.contains(ev.target))) return;
+    console.debug("[Uli] hands-free: starting after a tap");
+    startWake(true);
+  }, { passive: true, signal }));
   document.addEventListener("visibilitychange", () => void (document.hidden ? stopWake() : startWake()), { signal });
   renderWake();
   // hands-free was switched on during an earlier visit: start listening for "Hey Uli" right away
