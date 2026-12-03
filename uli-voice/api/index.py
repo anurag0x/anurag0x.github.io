@@ -24,7 +24,8 @@ TOKEN = os.environ.get("VOICE_TOKEN", "")
 MAX_CHARS = 400
 
 opts = ort.SessionOptions()
-opts.intra_op_num_threads = int(os.environ.get("THREADS", "0")) or (os.cpu_count() or 2)
+THREADS = int(os.environ.get("THREADS", "1"))  # Vercel gives ~1 vCPU; more threads only fight over it
+opts.intra_op_num_threads = THREADS
 opts.inter_op_num_threads = 1
 t0 = time.time()
 kokoro = Kokoro.from_session(
@@ -54,7 +55,8 @@ def to_mp3(audio: np.ndarray, rate: int) -> bytes:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "voice": VOICE, "load_ms": LOAD_MS}
+    return {"ok": True, "voice": VOICE, "load_ms": LOAD_MS, "threads": THREADS, "cpus": os.cpu_count(),
+            "affinity": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None}
 
 
 @app.post("/speak")
