@@ -192,7 +192,10 @@ export function startUli(root: HTMLElement): () => void {
   };
 
   /* hands-free: "Hey Uli" (opt-in, remembered) */
-  let wakeOn = !!SR && local.get("owl-wake") === "1";
+  // Hands-free is on for anyone whose browser already allows the microphone here, unless they
+  // switched it off with the button ("owl-wake-off"). It never asks for the mic by itself.
+  const switchedOff = () => local.get("owl-wake-off") === "1";
+  let wakeOn = !!SR && !switchedOff() && local.get("owl-wake") === "1";
   let wakeRec: Recognizer | null = null, wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const renderWake = () => {
     root.classList.toggle("wake-on", wakeOn);
@@ -242,7 +245,7 @@ export function startUli(root: HTMLElement): () => void {
     r.onerror = (e) => {
       if (e.error !== "no-speech" && e.error !== "aborted") console.debug("[Uli] hands-free error:", e.error);
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        wakeOn = false;
+        wakeOn = false; // for this visit only: it comes back once the mic is allowed
         local.set("owl-wake", "0");
         renderWake();
         show("I need microphone permission for hands-free mode. You can allow it in the address bar. 🦉");
@@ -256,6 +259,7 @@ export function startUli(root: HTMLElement): () => void {
   wakeBtn.addEventListener("click", async () => {
     wakeOn = !wakeOn;
     local.set("owl-wake", wakeOn ? "1" : "0");
+    local.set("owl-wake-off", wakeOn ? "0" : "1"); // remember a deliberate "off"
     renderWake();
     if (!wakeOn) { await stopWake(); return; }
     if (!active) { show(LINES.handsOn); await voice.speak(LINES.handsOn); setState("idle"); }
@@ -265,6 +269,19 @@ export function startUli(root: HTMLElement): () => void {
   renderWake();
   // hands-free was switched on during an earlier visit: start listening for "Hey Uli" right away
   if (wakeOn) wakeTimer = later(startWake, 1200);
+  // auto-on: as soon as the microphone is allowed (now, or later when the visitor first talks to Uli)
+  const autoOn = () => {
+    if (!SR || wakeOn || switchedOff() || disposed) return;
+    wakeOn = true;
+    local.set("owl-wake", "1");
+    renderWake();
+    console.debug("[Uli] hands-free: on (microphone allowed)");
+    if (!active) wakeTimer = later(startWake, 1200);
+  };
+  navigator.permissions?.query({ name: "microphone" as PermissionName }).then((p) => {
+    if (p.state === "granted") autoOn();
+    p.addEventListener("change", () => { if (p.state === "granted") autoOn(); }, { signal });
+  }).catch(() => { /* this browser can't report the mic permission: the button still works */ });
 
   /* wandering */
   const SIZE = () => btn.getBoundingClientRect().width || 84;
