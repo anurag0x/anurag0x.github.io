@@ -1,0 +1,4 @@
+models/
+.vercel/
+__pycache__/
+.venv/

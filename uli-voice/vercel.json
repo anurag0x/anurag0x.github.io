@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "sh fetch-models.sh",
+  "outputDirectory": ".",
+  "functions": { "api/index.py": { "includeFiles": "models/**", "maxDuration": 60 } },
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+}
